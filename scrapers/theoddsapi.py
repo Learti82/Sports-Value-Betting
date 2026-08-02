@@ -19,11 +19,13 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, ClassVar
 
+from config.logging import get_logger
 from core.models import RawOdds, utcnow
 from scrapers.base import BaseScraper
 from scrapers.registry import register
 
 _BASE_URL = "https://api.the-odds-api.com/v4"
+_log = get_logger("theoddsapi")
 
 
 def _fmt_line(point: float) -> str:
@@ -155,6 +157,14 @@ class TheOddsAPIScraper(BaseScraper):
                 "oddsFormat": "decimal",
             }
             resp = await self._get(f"{_BASE_URL}/sports/{sport_key}/odds", params=params)
+            remaining = resp.headers.get("x-requests-remaining")
+            if remaining is not None:
+                _log.info(
+                    "odds_api_quota",
+                    remaining=remaining,
+                    used=resp.headers.get("x-requests-used"),
+                    last_cost=resp.headers.get("x-requests-last"),
+                )
             events = resp.json()
             sport = sport_key.split("_", 1)[0]  # "soccer_epl" -> "soccer"
             all_odds.extend(parse_the_odds_api(events, sport, captured_at))

@@ -281,6 +281,30 @@ def _run_health(settings: Settings) -> None:
     db.close()
 
 
+def _run_quota(settings: Settings) -> None:
+    """Show remaining The Odds API credits. This check itself costs 0 credits."""
+    key = settings.the_odds_api_key
+    if not key:
+        print("No SVB_THE_ODDS_API_KEY set in .env — nothing to check.")
+        return
+    try:
+        resp = httpx.get(
+            "https://api.the-odds-api.com/v4/sports/",
+            params={"apiKey": key},
+            timeout=20.0,
+        )
+        resp.raise_for_status()
+    except httpx.HTTPError as exc:
+        print(f"Could not reach The Odds API: {exc}")
+        return
+    remaining = resp.headers.get("x-requests-remaining", "?")
+    used = resp.headers.get("x-requests-used", "?")
+    print("=== The Odds API quota (current billing month) ===")
+    print(f"Remaining : {remaining}")
+    print(f"Used      : {used}")
+    print("(The /sports endpoint used for this check is free — 0 credits.)")
+
+
 def _run_serve(settings: Settings, host: str, port: int) -> None:
     """Run the read-only web dashboard locally (needs the [web] extra)."""
     try:
@@ -361,6 +385,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("watch", help="run the engine forever")
     sub.add_parser("report", help="CLV / ROI summary")
     sub.add_parser("health", help="scraper health")
+    sub.add_parser("quota", help="show remaining The Odds API credits (free check)")
     sub.add_parser("events", help="list upcoming events and their ids")
 
     p_serve = sub.add_parser("serve", help="run the web dashboard locally")
@@ -401,6 +426,8 @@ def main(argv: list[str] | None = None) -> int:
         _run_report(settings)
     elif args.command == "health":
         _run_health(settings)
+    elif args.command == "quota":
+        _run_quota(settings)
     elif args.command == "events":
         _run_events(settings)
     elif args.command == "serve":
