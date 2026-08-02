@@ -63,6 +63,8 @@ SCHEMA_STATEMENTS: tuple[str, ...] = (
         id             INTEGER PRIMARY KEY AUTOINCREMENT,
         event_id       INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
         bookmaker      TEXT NOT NULL,
+        market         TEXT NOT NULL DEFAULT 'moneyline',
+        outcome        TEXT NOT NULL DEFAULT 'home',
         stake          REAL NOT NULL,
         odds_taken     REAL NOT NULL,
         closing_odds   REAL,

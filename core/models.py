@@ -82,6 +82,8 @@ class Bet:
     bookmaker: str
     stake: float
     odds_taken: float
+    market: str = "moneyline"
+    outcome: str = "home"
     result: BetResult = "pending"
     closing_odds: float | None = None
     pnl: float | None = None

@@ -40,8 +40,53 @@ cp .env.example .env      # optional: add Telegram token + soft-book URLs
 uv run python -m app watch    # run forever: scrape → scan → alert → sleep
 uv run python -m app report   # CLV / ROI summary from logged bets
 uv run python -m app health   # current scraper health
+uv run python -m app events   # list upcoming events + ids (to log bets)
+uv run python -m app bet ...  # log/settle bets for CLV (see below)
 uv run python -m app serve    # local web dashboard at http://127.0.0.1:8000
 ```
+
+## Making it find real bets
+
+Out of the box the engine runs, but to detect *real* opportunities it needs a
+real odds source that covers **both** the sharp book (Pinnacle) and at least one
+soft book on the same leagues. The recommended free path:
+
+1. Get a free key at [the-odds-api.com](https://the-odds-api.com) (500
+   req/month, no card). One call returns Pinnacle **and** many soft books.
+2. In `.env`:
+   ```
+   SVB_BOOKS=["theoddsapi"]
+   SVB_THE_ODDS_API_KEY=your_key_here
+   SVB_THE_ODDS_API_REGIONS=eu          # eu includes Pinnacle
+   SVB_THE_ODDS_API_SPORT_KEYS=["soccer_epl"]
+   SVB_SCRAPE_INTERVAL_NORMAL_SEC=5400  # ~90 min: stays within the free quota
+   ```
+3. `uv run python -m app watch` — value/arb opportunities now come from live
+   data (Pinnacle de-vigged vs each soft book). Watch `app health` to confirm
+   `theoddsapi` is healthy.
+
+> Trade-off: this is a *documented* free JSON feed rather than raw HTML
+> scraping, and needs a free key. It's the only way to get correct, working
+> multi-book odds for free. The `pinnacle` / `softbook1` / `softbook2` scrapers
+> remain as templates if you'd rather scrape specific sites yourself.
+
+### Logging bets to measure your edge (CLV / ROI)
+
+CLV is the honest test — log the bets you actually place and let the engine
+capture Pinnacle's closing line automatically:
+
+```bash
+uv run python -m app events                                   # find an event id
+uv run python -m app bet add --event-id 12 --book williamhill \
+    --outcome home --stake 10 --odds 2.20                     # log a bet
+uv run python -m app bet settle --id 1 --result win           # after it settles
+uv run python -m app report                                   # ROI + CLV summary
+```
+
+When the match kicks off, the running `watch` loop records the sharp closing
+odds for your bet's outcome; `settle` (or the next cycle) attaches it and
+computes CLV. If your bets don't beat the closing line over a few hundred
+samples, there's no edge — and you'll have spent €0 finding out.
 
 ## Web dashboard & deploying to Vercel
 

@@ -74,6 +74,14 @@ class Settings(BaseSettings):
     softbook1_url: str = ""
     softbook2_url: str = ""
 
+    # --- The Odds API (free tier: documented JSON, Pinnacle + soft books) -
+    # Sign up free at https://the-odds-api.com for a key (500 req/month, no card).
+    # One request returns many bookmakers at once; keep sport_keys short and the
+    # scrape interval generous to stay within the free quota.
+    the_odds_api_key: str = ""
+    the_odds_api_regions: str = "eu"  # eu includes Pinnacle (the sharp reference)
+    the_odds_api_sport_keys: list[str] = Field(default_factory=lambda: ["soccer_epl"])
+
     # --- Logging ---------------------------------------------------------
     log_level: str = "INFO"
     log_json: bool = False

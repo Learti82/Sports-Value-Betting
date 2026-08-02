@@ -286,12 +286,15 @@ class BetRepository:
             cur = conn.execute(
                 """
                 INSERT INTO bets
-                    (event_id, bookmaker, stake, odds_taken, closing_odds, result, pnl)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                    (event_id, bookmaker, market, outcome, stake, odds_taken,
+                     closing_odds, result, pnl)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     bet.event_id,
                     bet.bookmaker,
+                    bet.market,
+                    bet.outcome,
                     bet.stake,
                     bet.odds_taken,
                     bet.closing_odds,
@@ -303,6 +306,12 @@ class BetRepository:
         bet.id = int(cur.lastrowid)
         return bet.id
 
+    def get(self, bet_id: int) -> Bet | None:
+        row = self._db.connection.execute(
+            "SELECT * FROM bets WHERE id = ?", (bet_id,)
+        ).fetchone()
+        return self._row_to_bet(row) if row else None
+
     def update_settlement(
         self, bet_id: int, closing_odds: float | None, result: str, pnl: float | None
     ) -> None:
@@ -311,6 +320,19 @@ class BetRepository:
                 "UPDATE bets SET closing_odds = ?, result = ?, pnl = ? WHERE id = ?",
                 (closing_odds, result, pnl, bet_id),
             )
+
+    def set_closing_odds(self, bet_id: int, closing_odds: float) -> None:
+        with self._db.transaction() as conn:
+            conn.execute(
+                "UPDATE bets SET closing_odds = ? WHERE id = ?", (closing_odds, bet_id)
+            )
+
+    def pending_without_closing(self) -> list[Bet]:
+        """Bets that still need their closing line captured."""
+        rows = self._db.connection.execute(
+            "SELECT * FROM bets WHERE closing_odds IS NULL ORDER BY id"
+        ).fetchall()
+        return [self._row_to_bet(r) for r in rows]
 
     def all(self) -> list[Bet]:
         rows = self._db.connection.execute("SELECT * FROM bets ORDER BY id").fetchall()
@@ -322,6 +344,8 @@ class BetRepository:
             id=int(row["id"]),
             event_id=int(row["event_id"]),
             bookmaker=row["bookmaker"],
+            market=row["market"],
+            outcome=row["outcome"],
             stake=float(row["stake"]),
             odds_taken=float(row["odds_taken"]),
             closing_odds=float(row["closing_odds"]) if row["closing_odds"] is not None else None,

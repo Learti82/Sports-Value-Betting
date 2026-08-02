@@ -44,6 +44,16 @@ class Database:
         with self.transaction() as conn:
             for statement in SCHEMA_STATEMENTS:
                 conn.execute(statement)
+            self._migrate(conn)
+
+    @staticmethod
+    def _migrate(conn: sqlite3.Connection) -> None:
+        """Additive migrations for databases created by an older schema."""
+        bet_cols = {row["name"] for row in conn.execute("PRAGMA table_info(bets)")}
+        if "market" not in bet_cols:
+            conn.execute("ALTER TABLE bets ADD COLUMN market TEXT NOT NULL DEFAULT 'moneyline'")
+        if "outcome" not in bet_cols:
+            conn.execute("ALTER TABLE bets ADD COLUMN outcome TEXT NOT NULL DEFAULT 'home'")
 
     @property
     def connection(self) -> sqlite3.Connection:

@@ -17,6 +17,7 @@ from scrapers.base import BaseScraper
 from scrapers.pinnacle import parse_pinnacle
 from scrapers.softbook1 import parse_softbook_json
 from scrapers.softbook2 import parse_softbook_html
+from scrapers.theoddsapi import parse_the_odds_api
 
 # ---------------------------------------------------------------------------
 # Pure parsers
@@ -153,6 +154,71 @@ class TestParseSoftbookHtml:
         assert home.decimal_odds == pytest.approx(2.10)
         assert home.home_team == "Arsenal"
         assert home.bookmaker == "softbook2"
+
+
+class TestParseTheOddsApi:
+    def _fixture(self) -> list[dict]:  # type: ignore[type-arg]
+        return [
+            {
+                "id": "abc",
+                "sport_key": "soccer_epl",
+                "commence_time": "2026-08-02T14:00:00Z",
+                "home_team": "Arsenal",
+                "away_team": "Chelsea",
+                "bookmakers": [
+                    {
+                        "key": "pinnacle",
+                        "markets": [
+                            {
+                                "key": "h2h",
+                                "outcomes": [
+                                    {"name": "Arsenal", "price": 2.10},
+                                    {"name": "Chelsea", "price": 3.60},
+                                    {"name": "Draw", "price": 3.40},
+                                ],
+                            }
+                        ],
+                    },
+                    {
+                        "key": "williamhill",
+                        "markets": [
+                            {
+                                "key": "h2h",
+                                "outcomes": [
+                                    {"name": "Arsenal", "price": 2.20},
+                                    {"name": "Chelsea", "price": 3.50},
+                                    {"name": "Draw", "price": 3.30},
+                                ],
+                            },
+                            {  # non-h2h market -> ignored
+                                "key": "totals",
+                                "outcomes": [{"name": "Over", "price": 1.9}],
+                            },
+                        ],
+                    },
+                ],
+            }
+        ]
+
+    def test_parses_all_books_and_maps_outcomes(self) -> None:
+        odds = parse_the_odds_api(self._fixture(), "soccer")
+        # 2 books x 3 outcomes
+        assert len(odds) == 6
+        assert {o.bookmaker for o in odds} == {"pinnacle", "williamhill"}
+        assert {o.outcome for o in odds} == {"home", "away", "draw"}
+        pin_home = next(
+            o for o in odds if o.bookmaker == "pinnacle" and o.outcome == "home"
+        )
+        assert pin_home.decimal_odds == pytest.approx(2.10)
+        assert pin_home.sport == "soccer"
+        assert pin_home.market == "moneyline"
+
+    def test_sharp_and_soft_both_present_for_devig(self) -> None:
+        # The whole point: one call yields Pinnacle (sharp) AND a soft book.
+        odds = parse_the_odds_api(self._fixture(), "soccer")
+        home_prices = {o.bookmaker: o.decimal_odds for o in odds if o.outcome == "home"}
+        assert home_prices["pinnacle"] == pytest.approx(2.10)
+        assert home_prices["williamhill"] == pytest.approx(2.20)
 
 
 # ---------------------------------------------------------------------------

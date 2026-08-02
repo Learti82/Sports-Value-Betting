@@ -29,10 +29,10 @@ from alerts.telegram import (
 )
 from config.logging import configure_logging, get_logger
 from config.settings import Settings, get_settings
-from core.models import Event, Opportunity, RawOdds, utcnow
+from core.models import Bet, Event, Opportunity, RawOdds, utcnow
 from db.database import Database
 from db.repository import HealthEvent, Repositories
-from engine.clv import summarize
+from engine.clv import closing_line_value, settle_pnl, summarize
 from engine.normalize import match_events
 from engine.scan import ScanResult, scan_event
 from scrapers.base import BaseScraper
@@ -160,7 +160,13 @@ class Orchestrator:
     async def cycle(self) -> list[RawOdds]:
         odds = await self.scrape_all()
         new_opps = await self.scan_and_alert(odds)
-        _log.info("cycle_done", n_odds=len(odds), new_opportunities=new_opps)
+        captured = capture_closing_lines(self.repos, self.settings.sharp_book)
+        _log.info(
+            "cycle_done",
+            n_odds=len(odds),
+            new_opportunities=new_opps,
+            closing_lines_captured=captured,
+        )
         await self._maybe_heartbeat()
         return odds
 
@@ -210,6 +216,26 @@ def _install_signal_handlers(stop: asyncio.Event) -> None:
         # Signal handlers are unavailable on some platforms/threads.
         with contextlib.suppress(NotImplementedError, RuntimeError):
             loop.add_signal_handler(sig, stop.set)
+
+
+def capture_closing_lines(repos: Repositories, sharp_book: str) -> int:
+    """Fill in the sharp book's closing odds for started, not-yet-captured bets.
+
+    Runs each watch cycle (and on ``bet settle``). A bet's "close" is the last
+    sharp-book price for its (event, market, outcome) recorded before kickoff,
+    which the snapshot history already holds.
+    """
+    now = utcnow()
+    captured = 0
+    for bet in repos.bets.pending_without_closing():
+        event = repos.events.get(bet.event_id)
+        if event is None or event.id is None or event.commence_time > now:
+            continue  # not started yet — the closing line isn't final
+        closing = repos.odds.closing_odds(event.id, sharp_book, bet.market, bet.outcome)
+        if closing is not None and bet.id is not None:
+            repos.bets.set_closing_odds(bet.id, closing)
+            captured += 1
+    return captured
 
 
 async def _run_watch(settings: Settings) -> None:
@@ -265,13 +291,104 @@ def _run_serve(settings: Settings, host: str, port: int) -> None:
     uvicorn.run("web.dashboard:app", host=host, port=port, log_level=settings.log_level.lower())
 
 
+def _run_events(settings: Settings) -> None:
+    """List upcoming events with their ids (needed to log a bet)."""
+    db = Database(settings.database_path)
+    repos = Repositories(db)
+    events = repos.events.upcoming()
+    print("=== Upcoming events ===")
+    if not events:
+        print("(none yet — run `app watch` first to populate)")
+    for e in events:
+        kickoff = e.commence_time.isoformat().replace("+00:00", "Z")
+        print(f"#{e.id:<5} {kickoff}  {e.home} vs {e.away}  ({e.league})")
+    db.close()
+
+
+def _run_bet_add(settings: Settings, args: argparse.Namespace) -> None:
+    db = Database(settings.database_path)
+    repos = Repositories(db)
+    event = repos.events.get(args.event_id)
+    if event is None:
+        print(f"No event with id {args.event_id}. Run `app events` to list ids.")
+        db.close()
+        return
+    bet = Bet(
+        event_id=args.event_id,
+        bookmaker=args.book,
+        market=args.market,
+        outcome=args.outcome,
+        stake=args.stake,
+        odds_taken=args.odds,
+    )
+    bet_id = repos.bets.add(bet)
+    print(
+        f"Logged bet #{bet_id}: {args.stake}u @ {args.odds} on {args.book} — "
+        f"{args.outcome} ({args.market}) in {event.home} vs {event.away}"
+    )
+    db.close()
+
+
+def _run_bet_settle(settings: Settings, args: argparse.Namespace) -> None:
+    db = Database(settings.database_path)
+    repos = Repositories(db)
+    bet = repos.bets.get(args.id)
+    if bet is None:
+        print(f"No bet with id {args.id}.")
+        db.close()
+        return
+    pnl = settle_pnl(bet.stake, bet.odds_taken, args.result)
+
+    # Capture the sharp closing line: explicit flag wins, else auto from history.
+    closing = args.closing_odds
+    if closing is None:
+        capture_closing_lines(repos, settings.sharp_book)
+        refreshed = repos.bets.get(args.id)
+        closing = refreshed.closing_odds if refreshed else None
+    repos.bets.update_settlement(args.id, closing, args.result, pnl)
+
+    line = f"Settled bet #{args.id}: {args.result}, PnL {pnl:+.2f}u"
+    if closing is not None:
+        line += f", CLV {closing_line_value(bet.odds_taken, closing):+.2f}%"
+    print(line)
+    db.close()
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="app", description=__doc__)
-    parser.add_argument("command", choices=("watch", "report", "health", "serve"))
-    parser.add_argument("--host", default="127.0.0.1", help="serve: bind host")
-    parser.add_argument("--port", type=int, default=8000, help="serve: bind port")
-    args = parser.parse_args(argv)
+    sub = parser.add_subparsers(dest="command", required=True)
 
+    sub.add_parser("watch", help="run the engine forever")
+    sub.add_parser("report", help="CLV / ROI summary")
+    sub.add_parser("health", help="scraper health")
+    sub.add_parser("events", help="list upcoming events and their ids")
+
+    p_serve = sub.add_parser("serve", help="run the web dashboard locally")
+    p_serve.add_argument("--host", default="127.0.0.1")
+    p_serve.add_argument("--port", type=int, default=8000)
+
+    p_bet = sub.add_parser("bet", help="log and settle bets (for CLV/ROI)")
+    bet_sub = p_bet.add_subparsers(dest="bet_command", required=True)
+
+    p_add = bet_sub.add_parser("add", help="log a bet you placed")
+    p_add.add_argument("--event-id", type=int, required=True, dest="event_id")
+    p_add.add_argument("--book", required=True)
+    p_add.add_argument("--market", default="moneyline")
+    p_add.add_argument(
+        "--outcome", default="home", choices=("home", "away", "draw", "over", "under")
+    )
+    p_add.add_argument("--stake", type=float, required=True)
+    p_add.add_argument("--odds", type=float, required=True, help="decimal odds you took")
+
+    p_settle = bet_sub.add_parser("settle", help="settle a bet and record its result")
+    p_settle.add_argument("--id", type=int, required=True)
+    p_settle.add_argument("--result", required=True, choices=("win", "loss", "push"))
+    p_settle.add_argument(
+        "--closing-odds", type=float, default=None, dest="closing_odds",
+        help="override the captured sharp closing odds",
+    )
+
+    args = parser.parse_args(argv)
     settings = get_settings()
     configure_logging(settings.log_level, settings.log_json)
 
@@ -284,8 +401,15 @@ def main(argv: list[str] | None = None) -> int:
         _run_report(settings)
     elif args.command == "health":
         _run_health(settings)
+    elif args.command == "events":
+        _run_events(settings)
     elif args.command == "serve":
         _run_serve(settings, args.host, args.port)
+    elif args.command == "bet":
+        if args.bet_command == "add":
+            _run_bet_add(settings, args)
+        elif args.bet_command == "settle":
+            _run_bet_settle(settings, args)
     return 0
 
 
