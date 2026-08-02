@@ -8,50 +8,161 @@ probabilities from a sharp reference book (Pinnacle), and alerts you to:
    probability, so expected value is positive.
 2. **Arbitrage** — odds across books guarantee a profit whatever the result.
 
-The whole edge is the methodology: de-vig Pinnacle to get a no-vig fair
-probability, then measure every soft book against that fair line. Truth always
-comes from the sharp book — never from a soft book.
+The whole edge is the methodology:
 
-## Stack
+* Use **Pinnacle** as the sharp reference — its odds are the market's best
+  estimate of true probability.
+* **De-vig** Pinnacle's odds → a no-vig fair probability per outcome.
+* Compare that fair probability against every scraped **soft** book:
+  `EV per unit = fair_prob × soft_decimal_odds − 1`. Flag markets above a
+  configurable EV threshold.
+* For arbitrage, find outcome sets across books where `sum(1/odds) < 1` and
+  compute the profit-locking stake split.
 
-Python 3.11+, `uv` for dependencies. SQLite for storage, `httpx` + `selectolax`
-for scraping (Playwright only where JS is unavoidable), Telegram for alerts.
-No paid APIs, no accounts that cost money.
+Truth **always** comes from the sharp book — never from a soft book.
 
-## Development
+## Stack (all free, no accounts that cost money)
+
+Python 3.11+, [`uv`](https://docs.astral.sh/uv/) for dependencies. SQLite
+(local file) for storage, `httpx` + `selectolax` for scraping, `structlog` for
+logging, `pydantic-settings` for config, and Telegram (raw bot API over
+`httpx`) for alerts. No paid odds API. Playwright is only ever needed for a
+genuinely JS-only book — none of the included scrapers require it.
+
+## Install & run
 
 ```bash
 uv venv --python 3.11
 uv pip install -e ".[dev]"
 
-uv run pytest        # tests
-uv run ruff check .  # lint
-uv run mypy          # type-check
+cp .env.example .env      # optional: add Telegram token + soft-book URLs
+
+uv run python -m app watch    # run forever: scrape → scan → alert → sleep
+uv run python -m app report   # CLV / ROI summary from logged bets
+uv run python -m app health   # current scraper health
 ```
 
-## Build status
-
-The engine is built phase by phase.
-
-### Phase 1 — Odds math core (`core/odds.py`) ✅
-
-The pure, fully unit-tested mathematical core. No I/O, no config, no business
-logic — every function is a function of its arguments only, so it can be tested
-and reused everywhere else. Decimal odds are used internally; format conversions
-happen only at the input edge.
-
-| Function | What it does |
-| --- | --- |
-| `american_to_decimal(american)` | Moneyline → decimal (e.g. `+150 → 2.50`, `-200 → 1.50`). |
-| `fractional_to_decimal(frac)` | Fractional → decimal (e.g. `"5/2" → 3.50`). |
-| `implied_prob(decimal_odds)` | Vigged implied probability `1/odds`. |
-| `remove_vig(outcome_odds)` | Strip the margin across a full market (multiplicative method) so fair probabilities sum to 1. `[1.90, 1.90] → [0.5, 0.5]`. |
-| `expected_value(fair_prob, offered_odds)` | EV per unit: `fair_prob × odds − 1`. |
-| `kelly_fraction(fair_prob, offered_odds, kelly_multiplier=0.25)` | Bankroll fraction to stake (quarter-Kelly default); `0` when EV ≤ 0. |
-| `detect_arbitrage(best_odds_per_outcome, total_stake=100)` | Returns an `ArbResult` (guaranteed return %, stake split) when `sum(1/odds) < 1`, else `None`. |
-
-Run the Phase 1 tests:
+Quality gate:
 
 ```bash
-uv run pytest tests/test_odds.py
+uv run pytest        # 113 tests
+uv run ruff check .  # lint
+uv run mypy          # strict type-check
 ```
+
+## Configuration
+
+Everything tunable lives in `config/settings.py` and is overridable from `.env`
+or the environment with the `SVB_` prefix — thresholds, sports, books, scrape
+intervals, matching tolerances and anti-blocking knobs. Nothing is hardcoded.
+See `.env.example` for the full list.
+
+## Architecture
+
+```
+core/      odds math (pure) + shared domain models
+config/    typed Settings (pydantic) + structlog setup
+db/        SQLite schema, connection, typed repository layer
+scrapers/  BaseScraper framework + Pinnacle & soft-book scrapers + registry
+engine/    normalize (matching), scan (opportunities), clv (closing-line value)
+alerts/    Telegram formatting + delivery
+app.py     the watch/report/health CLI and the run loop
+```
+
+Design rules the code holds to:
+
+* **All money/probability math is pure and unit-tested** — no business logic in
+  scraper or DB code.
+* **Decimal odds internally**; convert only at display edges.
+* **Every scraper fails safe and in isolation**: on error it logs, records to
+  `scraper_health`, and returns nothing — it never crashes the run or the other
+  books.
+
+## Phases
+
+### Phase 1 — Odds math core (`core/odds.py`)
+
+Pure, fully unit-tested functions: `american_to_decimal`,
+`fractional_to_decimal`, `implied_prob`, `remove_vig` (multiplicative de-vig,
+`[1.90, 1.90] → [0.5, 0.5]`), `expected_value`, `kelly_fraction`
+(quarter-Kelly default, `0` when EV ≤ 0), and `detect_arbitrage` (returns an
+`ArbResult` with guaranteed return % and stake split when `sum(1/odds) < 1`).
+
+### Phase 2 — Storage (`db/`)
+
+SQLite via stdlib `sqlite3`, one local file, WAL mode, foreign keys on. Tables:
+`events`, `odds_snapshots`, `opportunities`, `bets`, `scraper_health`. A typed
+repository layer (`db/repository.py`) is the **only** place that writes SQL.
+Writes are **idempotent**: UNIQUE constraints + `ON CONFLICT DO NOTHING` mean
+re-running never duplicates events or snapshots, while distinct `captured_at`
+values are kept as a genuine time series.
+
+### Phase 3 — Scraper framework (`scrapers/`)
+
+`BaseScraper` gives every book retry/backoff, randomized delay, rotating
+User-Agents, per-book rate limiting, timeouts, and — critically — a `fetch()`
+that **catches every exception**, records it to `scraper_health`, and returns
+an empty result instead of propagating. After N consecutive failures it emits a
+one-time `⚠️ down` transition; on the next success, a one-time `✅ back online`.
+Concrete scrapers implement `_scrape()` only:
+
+* `PinnacleScraper` — the sharp reference, using Pinnacle's structured JSON
+  guest API (more stable than HTML).
+* `SoftBook1Scraper` (JSON) and `SoftBook2Scraper` (static HTML via
+  `selectolax`) — templates with **pure, tested parsers**; point them at real
+  books via `SVB_SOFTBOOK1_URL` / `SVB_SOFTBOOK2_URL`.
+
+A `registry` auto-discovers scrapers: drop a `@register`-decorated class into a
+new file under `scrapers/` and the book is available everywhere — no edits
+elsewhere.
+
+### Phase 4 — Normalization & matching (`engine/normalize.py`)
+
+Canonicalizes team names (accent/punctuation/club-noise stripping, alias map)
+and clusters raw odds from different books into the same real-world event using
+**fuzzy team-name similarity + a commence-time tolerance** (both must agree).
+Deliberately keeps distinguishing words — "Manchester **City**" and
+"Manchester **United**" never merge — while abbreviations ("Man City") still
+match. Produces the unified `{outcome: {book: decimal_odds}}` view.
+
+### Phase 5 — Opportunity engine (`engine/scan.py`)
+
+Per event+market: de-vig the sharp book → fair probs → scan each soft book for
+`EV > min_ev` (with a suggested quarter-Kelly stake). Independently scans the
+best price per outcome across all books for arbitrage. Every result carries a
+stable `signature` so an unchanged, still-open opportunity is never re-alerted.
+
+### Phase 6 — Alerts (`alerts/telegram.py`)
+
+Pure message formatters (unit-tested) plus a `TelegramNotifier` that delivers
+over the free bot API — and degrades to logging when no token is configured, so
+the whole system still runs with zero setup. Value, arbitrage, health, and
+heartbeat messages all go through the same channel.
+
+### Phase 7 — Self-running loop (`app.py`)
+
+`python -m app watch` runs forever: scrape all books concurrently (failures
+isolated), persist, match, scan, alert, then sleep on an **adaptive interval**
+that tightens near kickoff (every ~15 min normally, ~75 s within an hour of a
+match). Sends a **daily heartbeat** so you know it's alive, and shuts down
+cleanly on Ctrl-C. A single broken scraper never stops the loop.
+
+### Phase 8 — CLV tracking (`engine/clv.py`)
+
+Closing-line value and ROI — the honest test of whether the edge is real.
+`settle_pnl`, `closing_line_value` (`(taken/closing − 1) × 100`) and
+`summarize` (ROI, win rate, average CLV, beat-close rate) are pure and tested;
+`python -m app report` prints the summary. If your logged bets don't beat
+Pinnacle's closing line over a few hundred samples, there's no edge — and you'll
+have spent €0 finding out.
+
+## Honest notes
+
+* "No need to touch it" is the goal, not a guarantee. Scrapers break when sites
+  redesign; the self-monitoring means the app **tells you** instead of going
+  silently dead. That's the realistic version of low-touch.
+* Free + scraping is slower and covers fewer books than a paid feed, so you'll
+  catch the slower, less-contested value — not split-second pre-match edges.
+* The soft-book scrapers ship as tested templates; their live endpoints and
+  selectors must be pointed at real books, and will need occasional adjustment
+  when those sites change (again, the health monitor tells you when).
