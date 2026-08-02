@@ -12,7 +12,9 @@ UTC = UTC
 START = datetime(2026, 8, 2, 14, 0, tzinfo=UTC)
 
 
-def _odds(book: str, outcome: str, price: float, home: str = "Arsenal") -> RawOdds:
+def _odds(
+    book: str, outcome: str, price: float, home: str = "Arsenal", market: str = "moneyline"
+) -> RawOdds:
     return RawOdds(
         bookmaker=book,
         sport="soccer",
@@ -20,7 +22,7 @@ def _odds(book: str, outcome: str, price: float, home: str = "Arsenal") -> RawOd
         home_team=home,
         away_team="Chelsea",
         commence_time=START,
-        market="moneyline",
+        market=market,
         outcome=outcome,
         decimal_odds=price,
         captured_at=START,
@@ -77,6 +79,26 @@ class TestValueDetection:
             min_arb_profit_pct=0.5,
         )
         assert [r for r in results if r.type == "value"] == []
+
+    def test_value_on_totals_market_is_line_aware(self) -> None:
+        # Over/Under 2.5: Pinnacle 2.00/2.00 -> fair 0.5. Soft over @ 2.20 -> +10% EV.
+        # A different line (totals_3.5) must NOT be mixed in.
+        event = _event(
+            [
+                _odds("pinnacle", "over", 2.00, market="totals_2.5"),
+                _odds("pinnacle", "under", 2.00, market="totals_2.5"),
+                _odds("softbook1", "over", 2.20, market="totals_2.5"),
+                _odds("softbook1", "over", 1.50, market="totals_3.5"),  # other line
+            ]
+        )
+        results = scan_event(
+            event, sharp_book="pinnacle", min_ev=0.02, kelly_multiplier=0.25,
+            min_arb_profit_pct=0.5,
+        )
+        values = [r for r in results if r.type == "value"]
+        assert len(values) == 1
+        assert values[0].details["market"] == "totals_2.5"
+        assert values[0].details["outcome"] == "over"
 
     def test_no_value_without_sharp_coverage(self) -> None:
         # No Pinnacle prices at all -> cannot derive truth -> no value flagged.

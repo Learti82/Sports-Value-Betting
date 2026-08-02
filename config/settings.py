@@ -81,6 +81,13 @@ class Settings(BaseSettings):
     the_odds_api_key: str = ""
     the_odds_api_regions: str = "eu"  # eu includes Pinnacle (the sharp reference)
     the_odds_api_sport_keys: list[str] = Field(default_factory=lambda: ["soccer_epl"])
+    # Markets to fetch. Each ADDS credit cost: total credits per request =
+    # len(markets) x len(regions). h2h=match result, totals=over/under,
+    # spreads=handicap. The exotic markets (correct score, BTTS, props) are not
+    # available on the free feed.
+    the_odds_api_markets: list[str] = Field(
+        default_factory=lambda: ["h2h", "totals", "spreads"]
+    )
 
     # --- Logging ---------------------------------------------------------
     log_level: str = "INFO"

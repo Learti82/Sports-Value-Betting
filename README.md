@@ -59,11 +59,24 @@ soft book on the same leagues. The recommended free path:
    SVB_THE_ODDS_API_KEY=your_key_here
    SVB_THE_ODDS_API_REGIONS=eu          # eu includes Pinnacle
    SVB_THE_ODDS_API_SPORT_KEYS=["soccer_epl"]
-   SVB_SCRAPE_INTERVAL_NORMAL_SEC=5400  # ~90 min: stays within the free quota
+   SVB_THE_ODDS_API_MARKETS=["h2h","totals","spreads"]
+   SVB_SCRAPE_INTERVAL_NORMAL_SEC=16000 # 3 markets = 3 credits/req; stay free
+   SVB_NEAR_KICKOFF_WINDOW_SEC=0        # disable the 75s speed-up (saves credits)
    ```
 3. `uv run python -m app watch` — value/arb opportunities now come from live
    data (Pinnacle de-vigged vs each soft book). Watch `app health` to confirm
    `theoddsapi` is healthy.
+
+**Markets analyzed.** Each market is scanned independently and line-by-line:
+
+* `h2h` → **match result** (home/away/draw)
+* `totals` → **over/under**, one comparison per total line (Over 2.5 vs Over 2.5)
+* `spreads` → **handicaps**, one comparison per handicap line
+
+Each market multiplies your API credit cost (`credits = markets × regions`), so
+budget the scrape interval accordingly. Exotic markets shown on bookmaker sites
+(correct score, both-teams-to-score, player props, specials) are **not** in the
+free feed and can't be de-vigged against Pinnacle, so they aren't analyzed.
 
 > Trade-off: this is a *documented* free JSON feed rather than raw HTML
 > scraping, and needs a free key. It's the only way to get correct, working

@@ -26,6 +26,49 @@ from scrapers.registry import register
 _BASE_URL = "https://api.the-odds-api.com/v4"
 
 
+def _fmt_line(point: float) -> str:
+    """Stable string for a handicap/total line: 2.5 -> '2.5', 2.0 -> '2'."""
+    return f"{float(point):g}"
+
+
+def _h2h_outcome(name: str, home: str, away: str) -> str | None:
+    if name == home:
+        return "home"
+    if name == away:
+        return "away"
+    if str(name).lower() == "draw":
+        return "draw"
+    return None
+
+
+def _parse_market(
+    key: str, name: str, point: float | None, home: str, away: str
+) -> tuple[str, str] | None:
+    """Map a raw (market key, outcome name, point) to (market_id, outcome).
+
+    The line is baked into the ``market_id`` so the engine only ever compares
+    like-for-like across books (Over 2.5 vs Over 2.5, handicap -1.5 vs -1.5) and
+    de-vigs the two sides of the *same* line together.
+    """
+    if key == "h2h":
+        outcome = _h2h_outcome(name, home, away)
+        return ("moneyline", outcome) if outcome else None
+    if key == "totals" and point is not None:
+        side = str(name).lower()
+        if side in ("over", "under"):
+            return (f"totals_{_fmt_line(point)}", side)
+        return None
+    if key == "spreads" and point is not None:
+        outcome = _h2h_outcome(name, home, away)
+        if outcome not in ("home", "away"):
+            return None
+        # Canonicalize the line to the home team's handicap so both sides share
+        # the same market id (home -1.5 and away +1.5 -> "spread_-1.5").
+        line = point if outcome == "home" else -point
+        return (f"spread_{_fmt_line(line)}", outcome)
+    return None
+
+
 def parse_the_odds_api(
     events: list[dict[str, Any]],
     sport: str,
@@ -33,10 +76,13 @@ def parse_the_odds_api(
 ) -> list[RawOdds]:
     """Parse a ``/v4/sports/{key}/odds`` response into ``RawOdds``.
 
-    Reads the ``h2h`` (moneyline) market from every bookmaker in every event.
-    Outcome names are mapped to canonical ``home``/``away``/``draw`` by matching
-    against the event's ``home_team``/``away_team``. Assumes decimal odds
-    (request with ``oddsFormat=decimal``).
+    Handles the three markets the free feed provides:
+
+    * ``h2h``     -> ``moneyline`` (home/away/draw)
+    * ``totals``  -> ``totals_<line>`` (over/under), one market per line
+    * ``spreads`` -> ``spread_<line>`` (home/away), one market per handicap
+
+    Assumes decimal odds (request with ``oddsFormat=decimal``).
     """
     captured_at = captured_at or utcnow()
     odds: list[RawOdds] = []
@@ -55,21 +101,16 @@ def parse_the_odds_api(
             if not book:
                 continue
             for market in bookmaker.get("markets", []):
-                if market.get("key") != "h2h":
-                    continue
+                key = market.get("key", "")
                 for outcome in market.get("outcomes", []):
                     name = outcome.get("name")
                     price = outcome.get("price")
                     if price is None or name is None:
                         continue
-                    if name == home:
-                        canonical = "home"
-                    elif name == away:
-                        canonical = "away"
-                    elif str(name).lower() == "draw":
-                        canonical = "draw"
-                    else:
+                    parsed = _parse_market(key, name, outcome.get("point"), home, away)
+                    if parsed is None:
                         continue
+                    market_id, canonical = parsed
                     try:
                         decimal_odds = float(price)
                     except (TypeError, ValueError):
@@ -84,7 +125,7 @@ def parse_the_odds_api(
                             home_team=home,
                             away_team=away,
                             commence_time=commence,
-                            market="moneyline",
+                            market=market_id,
                             outcome=canonical,
                             decimal_odds=decimal_odds,
                             captured_at=captured_at,
@@ -110,7 +151,7 @@ class TheOddsAPIScraper(BaseScraper):
             params = {
                 "apiKey": key,
                 "regions": self.settings.the_odds_api_regions,
-                "markets": "h2h",
+                "markets": ",".join(self.settings.the_odds_api_markets),
                 "oddsFormat": "decimal",
             }
             resp = await self._get(f"{_BASE_URL}/sports/{sport_key}/odds", params=params)

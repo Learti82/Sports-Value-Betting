@@ -190,9 +190,19 @@ class TestParseTheOddsApi:
                                     {"name": "Draw", "price": 3.30},
                                 ],
                             },
-                            {  # non-h2h market -> ignored
+                            {
                                 "key": "totals",
-                                "outcomes": [{"name": "Over", "price": 1.9}],
+                                "outcomes": [
+                                    {"name": "Over", "price": 1.90, "point": 2.5},
+                                    {"name": "Under", "price": 1.95, "point": 2.5},
+                                ],
+                            },
+                            {
+                                "key": "spreads",
+                                "outcomes": [
+                                    {"name": "Arsenal", "price": 1.95, "point": -1.5},
+                                    {"name": "Chelsea", "price": 1.90, "point": 1.5},
+                                ],
                             },
                         ],
                     },
@@ -200,25 +210,40 @@ class TestParseTheOddsApi:
             }
         ]
 
-    def test_parses_all_books_and_maps_outcomes(self) -> None:
+    def test_parses_moneyline_outcomes(self) -> None:
         odds = parse_the_odds_api(self._fixture(), "soccer")
-        # 2 books x 3 outcomes
-        assert len(odds) == 6
-        assert {o.bookmaker for o in odds} == {"pinnacle", "williamhill"}
-        assert {o.outcome for o in odds} == {"home", "away", "draw"}
+        ml = [o for o in odds if o.market == "moneyline"]
+        assert {o.outcome for o in ml} == {"home", "away", "draw"}
         pin_home = next(
-            o for o in odds if o.bookmaker == "pinnacle" and o.outcome == "home"
+            o for o in ml if o.bookmaker == "pinnacle" and o.outcome == "home"
         )
         assert pin_home.decimal_odds == pytest.approx(2.10)
         assert pin_home.sport == "soccer"
-        assert pin_home.market == "moneyline"
+
+    def test_totals_are_line_aware(self) -> None:
+        odds = parse_the_odds_api(self._fixture(), "soccer")
+        totals = [o for o in odds if o.market.startswith("totals_")]
+        assert {o.market for o in totals} == {"totals_2.5"}
+        assert {o.outcome for o in totals} == {"over", "under"}
+        over = next(o for o in totals if o.outcome == "over")
+        assert over.decimal_odds == pytest.approx(1.90)
+
+    def test_spreads_canonicalize_to_home_line(self) -> None:
+        odds = parse_the_odds_api(self._fixture(), "soccer")
+        spreads = [o for o in odds if o.market.startswith("spread_")]
+        # Both sides of the -1.5 handicap share one market id.
+        assert {o.market for o in spreads} == {"spread_-1.5"}
+        assert {o.outcome for o in spreads} == {"home", "away"}
 
     def test_sharp_and_soft_both_present_for_devig(self) -> None:
-        # The whole point: one call yields Pinnacle (sharp) AND a soft book.
         odds = parse_the_odds_api(self._fixture(), "soccer")
-        home_prices = {o.bookmaker: o.decimal_odds for o in odds if o.outcome == "home"}
-        assert home_prices["pinnacle"] == pytest.approx(2.10)
-        assert home_prices["williamhill"] == pytest.approx(2.20)
+        home_ml = {
+            o.bookmaker: o.decimal_odds
+            for o in odds
+            if o.market == "moneyline" and o.outcome == "home"
+        }
+        assert home_ml["pinnacle"] == pytest.approx(2.10)
+        assert home_ml["williamhill"] == pytest.approx(2.20)
 
 
 # ---------------------------------------------------------------------------
