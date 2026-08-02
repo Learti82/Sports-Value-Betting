@@ -16,10 +16,23 @@ from db.schema import SCHEMA_STATEMENTS
 
 
 class Database:
-    """Owns the sqlite3 connection and applies the schema on first use."""
+    """Owns the sqlite3 connection and applies the schema on first use.
 
-    def __init__(self, path: str | Path) -> None:
+    ``read_only=True`` opens the file in SQLite read-only mode and skips schema
+    creation and WAL — used by the web dashboard so it can run on a read-only
+    filesystem (e.g. a Vercel serverless function). It raises if the file does
+    not exist, which the caller can treat as "no data yet".
+    """
+
+    def __init__(self, path: str | Path, read_only: bool = False) -> None:
         self.path = str(path)
+        self.read_only = read_only
+        if read_only:
+            self._conn = sqlite3.connect(
+                f"file:{self.path}?mode=ro", uri=True, check_same_thread=False
+            )
+            self._conn.row_factory = sqlite3.Row
+            return
         self._conn = sqlite3.connect(self.path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA foreign_keys = ON")

@@ -255,9 +255,21 @@ def _run_health(settings: Settings) -> None:
     db.close()
 
 
+def _run_serve(settings: Settings, host: str, port: int) -> None:
+    """Run the read-only web dashboard locally (needs the [web] extra)."""
+    try:
+        import uvicorn
+    except ImportError:
+        _log.error("serve_needs_web_extra", hint="uv pip install -e '.[web]'")
+        return
+    uvicorn.run("web.dashboard:app", host=host, port=port, log_level=settings.log_level.lower())
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="app", description=__doc__)
-    parser.add_argument("command", choices=("watch", "report", "health"))
+    parser.add_argument("command", choices=("watch", "report", "health", "serve"))
+    parser.add_argument("--host", default="127.0.0.1", help="serve: bind host")
+    parser.add_argument("--port", type=int, default=8000, help="serve: bind port")
     args = parser.parse_args(argv)
 
     settings = get_settings()
@@ -272,6 +284,8 @@ def main(argv: list[str] | None = None) -> int:
         _run_report(settings)
     elif args.command == "health":
         _run_health(settings)
+    elif args.command == "serve":
+        _run_serve(settings, args.host, args.port)
     return 0
 
 

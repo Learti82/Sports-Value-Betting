@@ -228,6 +228,31 @@ class OpportunityRepository:
                 opp.id = int(cur.lastrowid)
         return inserted
 
+    def list_open(self, limit: int = 50) -> list[Opportunity]:
+        """Open opportunities, most recent first — for the dashboard/report."""
+        rows = self._db.connection.execute(
+            """
+            SELECT id, type, event_id, details, ev_pct, detected_at, status
+            FROM opportunities
+            WHERE status = 'open'
+            ORDER BY detected_at DESC
+            LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+        return [
+            Opportunity(
+                id=int(r["id"]),
+                type=r["type"],
+                event_id=int(r["event_id"]),
+                details=json.loads(r["details"]),
+                ev_pct=float(r["ev_pct"]),
+                detected_at=_from_iso(r["detected_at"]),
+                status=r["status"],
+            )
+            for r in rows
+        ]
+
     def close_missing(self, still_open_signatures: set[str]) -> int:
         """Close open opportunities whose signature is no longer present."""
         rows = self._db.connection.execute(

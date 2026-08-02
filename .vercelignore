@@ -1,0 +1,8 @@
+.venv/
+tests/
+*.db
+*.sqlite*
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+__pycache__/

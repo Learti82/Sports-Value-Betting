@@ -40,7 +40,48 @@ cp .env.example .env      # optional: add Telegram token + soft-book URLs
 uv run python -m app watch    # run forever: scrape → scan → alert → sleep
 uv run python -m app report   # CLV / ROI summary from logged bets
 uv run python -m app health   # current scraper health
+uv run python -m app serve    # local web dashboard at http://127.0.0.1:8000
 ```
+
+## Web dashboard & deploying to Vercel
+
+There is a small **read-only** web dashboard (`web/dashboard.py`, FastAPI) that
+renders the open opportunities, scraper health, and CLV/ROI from the same
+SQLite file. Run it locally with `uv run python -m app serve` (needs the
+`.[web]` extra).
+
+**What Vercel can and cannot do — read this first.** Vercel runs *serverless
+functions*: short-lived, stateless, read-only filesystem. That means:
+
+* ✅ Vercel **can** host this **dashboard** (a page + a few JSON endpoints).
+* ❌ Vercel **cannot** run `python -m app watch` — there is no always-on process
+  — and it cannot keep a SQLite file that scrapers write to (the disk resets
+  between requests).
+
+So the scraper must run somewhere always-on (your machine, a small VPS,
+Railway/Fly.io, or a GitHub Actions cron) and the dashboard reads what it wrote.
+On a fresh Vercel deploy with no shared database, the dashboard automatically
+shows **demo data** (clearly labelled) so you can see the UI immediately.
+
+Deploy the dashboard:
+
+```bash
+npm i -g vercel     # one-time
+vercel              # from the repo root — follow the prompts (link/create project)
+vercel --prod       # promote to your production URL
+```
+
+The deploy is driven by three files already in the repo:
+
+* `api/index.py` — the serverless entrypoint (exposes the FastAPI `app`)
+* `vercel.json` — routes every request to that function via `@vercel/python`
+* `requirements.txt` — the minimal runtime deps for the dashboard
+
+To later show **live** data on the deployed dashboard, point it at a database
+your always-on `watch` process writes — e.g. swap the read path for a hosted
+Postgres/LibSQL and set its URL as a Vercel environment variable. As shipped it
+reads a local SQLite file (`SVB_DATABASE_PATH`), which is perfect for local use
+and demo-mode on Vercel.
 
 Quality gate:
 
@@ -66,7 +107,9 @@ db/        SQLite schema, connection, typed repository layer
 scrapers/  BaseScraper framework + Pinnacle & soft-book scrapers + registry
 engine/    normalize (matching), scan (opportunities), clv (closing-line value)
 alerts/    Telegram formatting + delivery
-app.py     the watch/report/health CLI and the run loop
+web/       read-only FastAPI dashboard (deployable to Vercel)
+api/       Vercel serverless entrypoint
+app.py     the watch/report/health/serve CLI and the run loop
 ```
 
 Design rules the code holds to:

@@ -1,0 +1,7 @@
+# Runtime dependencies for the Vercel serverless dashboard (api/index.py).
+# The scraping daemon uses the fuller set in pyproject.toml; the dashboard only
+# needs these to read the DB and render.
+fastapi>=0.110
+pydantic>=2.7
+pydantic-settings>=2.3
+structlog>=24.1
